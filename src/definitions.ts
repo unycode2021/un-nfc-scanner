@@ -56,6 +56,22 @@ export interface NFCScannerPlugin {
    * Cancel a pending write operation
    */
   cancelWrite(): Promise<void>;
+
+  /**
+   * Whether this device can act as a readable NFC tag (Android host card emulation) and NFC is on.
+   */
+  isEmulationSupported(): Promise<{ supported: boolean; enabled: boolean }>;
+
+  /**
+   * Act as a read-only NFC tag carrying a URI record and an application/json record,
+   * the same records writeTag writes. Served only while the app is in the foreground.
+   */
+  startEmulation(options: { uri: string; payload: string }): Promise<void>;
+
+  /**
+   * Stop acting as an NFC tag.
+   */
+  stopEmulation(): Promise<void>;
 }
 
 export interface NFCTagData {

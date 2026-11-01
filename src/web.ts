@@ -137,4 +137,16 @@ export class NFCScannerWeb extends WebPlugin implements NFCScannerPlugin {
   async cancelWrite(): Promise<void> {
     return;
   }
+
+  async isEmulationSupported(): Promise<{ supported: boolean; enabled: boolean }> {
+    return { supported: false, enabled: false };
+  }
+
+  async startEmulation(_options: { uri: string; payload: string }): Promise<void> {
+    throw new Error('NFC tag emulation is only supported on Android');
+  }
+
+  async stopEmulation(): Promise<void> {
+    return;
+  }
 }

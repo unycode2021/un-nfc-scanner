@@ -23,6 +23,9 @@ npx cap sync
 * [`clearLaunchIntent()`](#clearlaunchintent)
 * [`writeTag(...)`](#writetag)
 * [`cancelWrite()`](#cancelwrite)
+* [`isEmulationSupported()`](#isemulationsupported)
+* [`startEmulation(...)`](#startemulation)
+* [`stopEmulation()`](#stopemulation)
 * [Interfaces](#interfaces)
 
 </docgen-index>
@@ -159,6 +162,46 @@ cancelWrite() => Promise<void>
 ```
 
 Cancel a pending write operation
+
+--------------------
+
+
+### isEmulationSupported()
+
+```typescript
+isEmulationSupported() => Promise<{ supported: boolean; enabled: boolean; }>
+```
+
+Whether this device can act as a readable NFC tag (Android host card emulation) and NFC is on.
+
+**Returns:** <code>Promise&lt;{ supported: boolean; enabled: boolean; }&gt;</code>
+
+--------------------
+
+
+### startEmulation(...)
+
+```typescript
+startEmulation(options: { uri: string; payload: string; }) => Promise<void>
+```
+
+Act as a read-only NFC tag carrying a URI record and an application/json record,
+the same records writeTag writes. Served only while the app is in the foreground.
+
+| Param         | Type                                           |
+| ------------- | ---------------------------------------------- |
+| **`options`** | <code>{ uri: string; payload: string; }</code> |
+
+--------------------
+
+
+### stopEmulation()
+
+```typescript
+stopEmulation() => Promise<void>
+```
+
+Stop acting as an NFC tag.
 
 --------------------
 

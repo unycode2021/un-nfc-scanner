@@ -1,14 +1,19 @@
 package com.unycode.plugins.nfc;
 
 import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.nfc.NdefMessage;
 import android.nfc.NdefRecord;
 import android.nfc.NfcAdapter;
 import android.nfc.Tag;
+import android.nfc.cardemulation.CardEmulation;
 import android.nfc.tech.Ndef;
 import android.nfc.tech.NdefFormatable;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Parcelable;
 import android.os.Build;
 import android.util.Log;
@@ -197,12 +202,135 @@ public class NFCScannerPlugin extends Plugin {
     protected void handleOnResume() {
         super.handleOnResume();
         tryEnableForegroundDispatch();
+        if (NdefEmulationState.isRequested()) {
+            NdefEmulationState.setResumed(true);
+            setPreferredEmulationService(true);
+        }
     }
 
     @Override
     protected void handleOnPause() {
         super.handleOnPause();
         disableForegroundDispatch();
+        NdefEmulationState.setResumed(false);
+        if (NdefEmulationState.isRequested()) {
+            setPreferredEmulationService(false);
+        }
+    }
+
+    @Override
+    public void load() {
+        super.load();
+        // Clears a service left enabled by a crash or kill during a previous Digital ID session.
+        setEmulationServiceEnabled(false);
+    }
+
+    @PluginMethod
+    public void isEmulationSupported(PluginCall call) {
+        NfcAdapter adapter = NfcAdapter.getDefaultAdapter(getContext());
+        boolean supported = adapter != null
+                && getContext().getPackageManager().hasSystemFeature(PackageManager.FEATURE_NFC_HOST_CARD_EMULATION);
+        JSObject ret = new JSObject();
+        ret.put("supported", supported);
+        ret.put("enabled", supported && adapter.isEnabled());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void startEmulation(PluginCall call) {
+        String uri = call.getString("uri");
+        String payload = call.getString("payload");
+        if (uri == null || uri.isEmpty()) {
+            call.reject("uri is required");
+            return;
+        }
+        if (payload == null) {
+            call.reject("payload is required");
+            return;
+        }
+        NfcAdapter adapter = NfcAdapter.getDefaultAdapter(getContext());
+        if (adapter == null
+                || !getContext().getPackageManager().hasSystemFeature(PackageManager.FEATURE_NFC_HOST_CARD_EMULATION)) {
+            call.reject("NFC tag emulation is not supported on this device");
+            return;
+        }
+        try {
+            byte[] message = buildDominoMessage(uri, payload).toByteArray();
+            if (message.length > 0xFFFD) {
+                call.reject("Payload too large");
+                return;
+            }
+            NdefEmulationState.start(message);
+            setEmulationServiceEnabled(true);
+            setPreferredEmulationService(true);
+            // NFC service picks up the newly enabled component asynchronously; retry the preference once.
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (NdefEmulationState.activeMessage() != null) {
+                    setPreferredEmulationService(true);
+                }
+            }, 750);
+            call.resolve();
+        } catch (Exception e) {
+            Log.e(TAG, "startEmulation failed", e);
+            NdefEmulationState.stop();
+            setEmulationServiceEnabled(false);
+            call.reject("Could not start NFC tag emulation: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void stopEmulation(PluginCall call) {
+        boolean wasRequested = NdefEmulationState.isRequested();
+        NdefEmulationState.stop();
+        if (wasRequested) {
+            setPreferredEmulationService(false);
+        }
+        setEmulationServiceEnabled(false);
+        call.resolve();
+    }
+
+    private static NdefMessage buildDominoMessage(String uri, String payload) {
+        NdefRecord uriRecord = NdefRecord.createUri(uri);
+        byte[] payloadBytes = payload.getBytes(StandardCharsets.UTF_8);
+        NdefRecord mimeRecord = NdefRecord.createMime("application/json", payloadBytes);
+        return new NdefMessage(new NdefRecord[]{uriRecord, mimeRecord});
+    }
+
+    private void setEmulationServiceEnabled(boolean enabled) {
+        try {
+            PackageManager pm = getContext().getPackageManager();
+            ComponentName component = new ComponentName(getContext(), NdefHostApduService.class);
+            int target = enabled
+                    ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    : PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
+            if (pm.getComponentEnabledSetting(component) != target) {
+                pm.setComponentEnabledSetting(component, target, PackageManager.DONT_KILL_APP);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Could not toggle NDEF emulation service: " + e.getMessage());
+        }
+    }
+
+    private void setPreferredEmulationService(boolean preferred) {
+        if (getActivity() == null) return;
+        getActivity().runOnUiThread(() -> {
+            try {
+                NfcAdapter adapter = NfcAdapter.getDefaultAdapter(getContext());
+                if (adapter == null
+                        || !getContext().getPackageManager().hasSystemFeature(PackageManager.FEATURE_NFC_HOST_CARD_EMULATION)) {
+                    return;
+                }
+                CardEmulation cardEmulation = CardEmulation.getInstance(adapter);
+                if (preferred) {
+                    cardEmulation.setPreferredService(
+                            getActivity(), new ComponentName(getContext(), NdefHostApduService.class));
+                } else {
+                    cardEmulation.unsetPreferredService(getActivity());
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Could not update preferred NDEF emulation service: " + e.getMessage());
+            }
+        });
     }
 
     @PluginMethod
@@ -288,10 +416,7 @@ public class NFCScannerPlugin extends Plugin {
     private void handlePendingWrite(Tag tag, PendingWrite pw, JSObject tagDataFromIntent) {
         new Thread(() -> {
             try {
-                NdefRecord uriRecord = NdefRecord.createUri(pw.uri);
-                byte[] payloadBytes = pw.payload.getBytes(StandardCharsets.UTF_8);
-                NdefRecord mimeRecord = NdefRecord.createMime("application/json", payloadBytes);
-                NdefMessage message = new NdefMessage(new NdefRecord[]{uriRecord, mimeRecord});
+                NdefMessage message = buildDominoMessage(pw.uri, pw.payload);
 
                 Ndef ndef = Ndef.get(tag);
                 NdefFormatable formatable = NdefFormatable.get(tag);
