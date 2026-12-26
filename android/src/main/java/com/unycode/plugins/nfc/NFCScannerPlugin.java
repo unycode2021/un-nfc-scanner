@@ -95,6 +95,11 @@ public class NFCScannerPlugin extends Plugin {
     @PluginMethod
     public void clearLaunchIntent(PluginCall call) {
         cachedLaunchTagData = null;
+        // The activity keeps the intent it was opened with, so drop the card from it too. Otherwise the next
+        // getLaunchIntent reports the same card again.
+        if (getActivity() != null) {
+            getActivity().setIntent(new Intent());
+        }
         call.resolve();
     }
 
